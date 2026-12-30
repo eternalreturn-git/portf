@@ -782,6 +782,20 @@
     }
     return krv;
   }
+  // Svansen ur strömmen läggs på efter kurvans sista punkt, räknad från kapitalet vid SAMMA tidpunkt, så glappet
+  // mellan två hela publiceringar syns som det var. 10m/1H rullar: gamla punkter faller bort och starten blir 0 %.
+  function shareSvans(pts, per, sv, pm, nu){
+    if(!sv || !sv.p || sv.p.length<2 || !pts || pts.length<2) return pts;
+    var P=sv.p.map(function(x){ return {t:sv.t0+x[0], c:1+x[pm?2:1]/100}; });
+    var sist=pts[pts.length-1], ref=P[0];
+    for(var i=0;i<P.length;i++){ if(P[i].t<=sist.t+2) ref=P[i]; }
+    var ut=pts.concat(P.filter(function(o){ return o.t>sist.t+2; }).map(function(o){ return {t:o.t, p:((1+sist.p/100)*o.c/ref.c-1)*100}; }));
+    if(per==='10m' || per==='1h'){
+      var f=ut.filter(function(o){ return o.t>=nu-(per==='10m'?600:3600); });
+      if(f.length>=2){ var b=1+f[0].p/100; ut=f.map(function(o){ return {t:o.t, p:((1+o.p/100)/b-1)*100}; }); }
+    }
+    return ut;
+  }
   function shareRenderChart(){
     var tog=document.getElementById('chTog'); if(!tog) return;   // ingen graf på denna sida
     // TVÅ SEPARATA KURVOR: PM-toggeln BYTER hela historiska serien (rth <-> pm), konsekvent med GUI:t.
@@ -802,11 +816,12 @@
     // 1s-LIVE-SVANS på 10m/1h: lägg värde-strömmens färska punkter (kr → %) EFTER sista server-punkten →
     // betydligt fler datapunkter den senaste stunden än value_logs 10s. %:en ankras vid sista server-%:en
     // (partnervärdets %-rörelse = portföljens). Tom serie/annan vy → oförändrat (server-datan).
+    pts=shareSvans(pts, per, window._shareSvans, shareIsPm(), Math.floor(Date.now()/1000));
     if((per==='10m'||per==='1h') && window._shareLiveSeries && window._shareLiveSeries.length>=2 && pts.length>=2){
       var _ls=window._shareLiveSeries;
       var _eqf=function(o){ return (shareIsPm() && o.eqPm!=null) ? o.eqPm : o.eq; };   // PM-toggle: PM-svans annars RTH
       var _wcut=Math.floor(Date.now()/1000) - (per==='10m'?600:3600);   // vyns fönster
-      var _lw=_ls.filter(function(o){ return o && o.t>=_wcut && _eqf(o)>0; });   // 1s-punkter i fönstret
+      var _lw=_ls.filter(function(o){ return o && o.t>=_wcut && _eqf(o)>0 && !(window._shareSvans && o.t<pts[pts.length-1].t); });   // 1s-punkter i fönstret
       if(_lw.length>=2){
         // ANKRA vid live-seriens START (stabilt) — INTE sista server-punkten (som krympte svansen vid varje
         // publicering). Behåll server-punkter FÖRE live-starten (10s) + rita resten ur 1s-serien → konsekvent
@@ -881,7 +896,7 @@
     var _spyPts=null, _fxPts=null;
     if(window._shareSpyOn){
       var spyKey=(per==='1d')?'today':per;
-      var ssrc=(window._shareSpy||{})[spyKey]||[];
+      var ssrc=shareSvans((window._shareSpy||{})[spyKey]||[], per, (window._shareSvans||{}).spy, false, Math.floor(Date.now()/1000));
       if(ssrc.length>=2){
         var _swNow=Math.floor(Date.now()/1000);
         var _sw0=pts[0].t;
@@ -1239,6 +1254,7 @@
       Promise.resolve().then(function(){ return K ? decryptBlob(txt) : JSON.parse(txt); })
         .then(function(d){
           window._lastFbTs = Date.now()/1000;
+          if(d && d.svans) window._shareSvans = d.svans;       // de senaste minuterna av kurvan (var 10:e sekund)
           if(window._shareLast){ if(window._shareLast.chart && !d.chart) d.chart = window._shareLast.chart; if(window._shareLast.spy && !d.spy) d.spy = window._shareLast.spy; if(window._shareLast.fx && !d.fx) d.fx = window._shareLast.fx; }
           // 1s-LIVE-SERIE: spara värdet (kr) → 10m/1h-grafen kan rita en 1s-svans (mer datapunkter än value_logs 10s).
           if(d && d.equity_sek!=null){ var _ls=(window._shareLiveSeries||(window._shareLiveSeries=[])); var _nt=Math.floor(Date.now()/1000);
