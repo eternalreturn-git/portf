@@ -568,10 +568,6 @@
     if(window._shareSpyOn===undefined){ try{ window._shareSpyOn = localStorage.getItem('share_spy_on')==='1'; }catch(e){ window._shareSpyOn=false; } }
     if(window._shareFxOn===undefined){ try{ window._shareFxOn = localStorage.getItem('share_fx_on')==='1'; }catch(e){ window._shareFxOn=false; } }
     window._shareEquity = (typeof d.equity_sek==='number') ? d.equity_sek : null;
-    // PARTNERNS "sedan start"-facit (värde − insatt) → "Allt"-vyns kurva/header förankras mot EXAKT
-    // dessa tal (samma som kortet "Utveckling på insatt kapital") — speglar GUI:ts ägar-avstämning.
-    window._sharePnl = { pct: (typeof d.pnl_pct==='number') ? d.pnl_pct : null,
-                         kr:  (typeof d.pnl_sek==='number') ? d.pnl_sek : null };
     window._shareBoughtToday = Array.isArray(d.bought_today) ? d.bought_today.map(function(s){return String(s).toUpperCase();}) : [];   // dagens NYA innehav → 'NY'-tagg
     if(!window._sharePeriod){ var _sp=null; try{ _sp=localStorage.getItem('share_period'); }catch(e){}
       window._sharePeriod = (['10m','1h','today','1d','7d','1m','ytd','y','all'].indexOf(_sp)>=0) ? _sp : 'today'; }
@@ -790,6 +786,9 @@
     var sist=pts[pts.length-1], ref=P[0];
     for(var i=0;i<P.length;i++){ if(P[i].t<=sist.t+2) ref=P[i]; }
     var ut=pts.concat(P.filter(function(o){ return o.t>sist.t+2; }).map(function(o){ return {t:o.t, p:((1+sist.p/100)*o.c/ref.c-1)*100}; }));
+    // 7D och längre har lika avstånd mellan punkterna, inte tid: 80 punkter på 25 minuter blev en platt tiondel i
+    // högerkanten av ett halvår (användarens fynd 2026-12-30). Där räcker den sista.
+    if(ut.length>pts.length+1 && ['10m','1h','today','1d'].indexOf(per)<0) return pts.concat(ut.slice(-1));
     if(per==='10m' || per==='1h'){
       var f=ut.filter(function(o){ return o.t>=nu-(per==='10m'?600:3600); });
       if(f.length>=2){ var b=1+f[0].p/100; ut=f.map(function(o){ return {t:o.t, p:((1+o.p/100)/b-1)*100}; }); }
@@ -875,18 +874,9 @@
       var _nowTs=Math.floor(Date.now()/1000), _lastTs=pts.length?pts[pts.length-1].t:0;
       if(_nowTs > _lastTs+1){ pts=pts.concat([{t:_nowTs, p:window._shareTodayKpi}]); ps=ps.concat([window._shareTodayKpi]); cur=window._shareTodayKpi; }
     }
-    // "ALLT" = PARTNERNS utveckling sedan start: förankra kurvans SLUTPUNKT mot facit (pnl_pct = värde −
-    // insatt, samma tal som kortet "Utveckling på insatt kapital") — speglar GUI:ts ägar-avstämning.
-    // Skillnaden mot brutto-TWR-serien sprids LINJÄRT över tiden (driftkorrigering, ej spegelvändning):
-    // formen bevaras, start=0%, slut=facit. Mellanpunkter approximativa, ändpunkter exakta.
-    if(per==='all' && window._sharePnl && typeof window._sharePnl.pct==='number' && isFinite(window._sharePnl.pct) && ps.length>1){
-      var _t0a=pts[0].t, _t1a=pts[pts.length-1].t;
-      if(_t1a>_t0a && isFinite(cur)){
-        var _dr=window._sharePnl.pct - cur;
-        for(var _j=0;_j<ps.length;_j++){ ps[_j]+=_dr*((pts[_j].t-_t0a)/(_t1a-_t0a)); pts[_j]={t:pts[_j].t, p:ps[_j]}; }
-        cur=ps[ps.length-1];
-      }
-    }
+    // "ALLT" ritas som den är: portföljens utveckling, samma kurva som YTD (användarens beslut 2026-12-30). Förut
+    // spreds skillnaden mot "Utveckling på insatt kapital" jämnt över tiden. S hade vinst med sig från en tidigare
+    // portfölj, så 94 procentenheter lades på och en nedgång på 31 % ritades som en jämn uppgång. Rutan har den siffran.
     // Partnerns kr-värde per punkt (steg vid insättningar). Förankrat på eget kapital nu.
     var krSeries=shareReconstructKr(pts, ps, window._shareMarks||[], (+window._shareEquity||0));
     // SPY-överlägg: FÖNSTRA serien till vyns/portföljens datafönster och RE-BASERA på första
@@ -1124,19 +1114,14 @@
     lo.textContent='Lägst '+pLoV.toFixed(2)+'%';
     // IDAG/1D: visa GUI:ts positions-KPI (samma portfölj → samma siffra), ej den brusiga value_log-
     // kurvans slutvärde. Övriga vyer: kurvans %. (KPI saknas → fall tillbaka på kurvan.)
-    var _allPnl = (per==='all' && window._sharePnl && typeof window._sharePnl.pct==='number') ? window._sharePnl : null;
     var _dpct = ((per==='today'||per==='1d') && typeof window._shareTodayKpi==='number') ? window._shareTodayKpi
-              : (_allPnl ? _allPnl.pct : cur);
-    if(delta){ delta.textContent=(_dpct>=0?'+':'')+_dpct.toFixed(_allPnl?1:2)+'%'; delta.className='chdelta '+(_dpct>=0?'pos':'neg'); }
+              : cur;
+    if(delta){ delta.textContent=(_dpct>=0?'+':'')+_dpct.toFixed(2)+'%'; delta.className='chdelta '+(_dpct>=0?'pos':'neg'); }
     // KR för aktuell vy efter %:en: värdeförändring över perioden MINUS insättningar/uttag i fönstret
     // (= ren marknadsutveckling i kr, konsistent med TWR-%:en). Färgkodat grönt/rött.
-    // "ALLT": exakt facit-kr (värde − insatt) = samma tal som kortet "Utveckling på insatt kapital".
     var _dkrEl=document.getElementById('chDeltaKr');
     var _dayViewKr=(per==='today'||per==='1d');
-    if(_dkrEl && _allPnl && typeof _allPnl.kr==='number'){
-      _dkrEl.textContent=' · '+plkr(_allPnl.kr)+' kr';
-      _dkrEl.className='chdelta '+(_allPnl.kr>=0?'pos':'neg');
-    } else if(_dkrEl && _dayViewKr && typeof _dpct==='number' && (+window._shareEquity>0)){
+    if(_dkrEl && _dayViewKr && typeof _dpct==='number' && (+window._shareEquity>0)){
       // IDAG/1D: kr = dags-% × partnerns EGET kapital → konsistent med %:en OCH korrekt partner-skalat.
       // Undviker value_log-kurvans kr-reconstruction som vid DYGNSSTART kan börja på ett uppvärmnings-/
       // glitch-lågt värde → falskt högt kr (sågs: A visade +16 330 kr fast dagsutvecklingen var ~+300 kr).
