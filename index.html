@@ -156,7 +156,7 @@
   function nyTag(tk){ var bt=window._shareBoughtToday||[]; return (bt.indexOf(String(tk==null?'':tk).toUpperCase())>=0) ? '<span class="tk-ny">NY</span>' : ''; }
 
   function freshness(epoch){
-    if(epoch) window._shareEpoch = epoch;       // ny stämpel från en render → spara den senaste
+    if(epoch) window._shareEpoch = Math.max(window._shareEpoch||0, epoch);       // ny stämpel från en render → spara den senaste
     epoch = window._shareEpoch;                 // timern (anropar utan arg) + render använder senaste stämpeln
     var dot=document.getElementById('dot'), f=document.getElementById('fresh');
     if(!epoch){ dot.className='dot'; dot.style.background=''; f.textContent='okänd'; return; }
@@ -164,10 +164,10 @@
     var age=Math.max(0, Math.floor(now - epoch));
     var fbAge = window._lastFbTs ? (now - window._lastFbTs) : 1e9;   // sek sedan Firebase-strömmen senast levererade
     var snap=function(){ return new Date(epoch*1000).toLocaleString('sv-SE',{dateStyle:'short',timeStyle:'short'}); };
-    if(fbAge < 12 && window._ibConnected === false){  // strömmen flödar MEN heartbeaten säger IB frånkopplad → FRYST
+    if(fbAge < 75 && window._ibConnected === false){  // strömmen flödar MEN heartbeaten säger IB frånkopplad → FRYST
       dot.className='dot'; dot.style.background='#f0a020';
       f.textContent='Fryst data — IB frånkopplad';
-    } else if(fbAge < 12){                             // GRÖN: Firebase-strömmen flödar + IB ansluten → live
+    } else if(fbAge < 75){                             // GRÖN: Firebase-strömmen flödar + IB ansluten → live
       // GRAF-ÅLDER SEPARAT. Live-strömmen går via Firebase och förbi GitHub/PAT helt — dog den TUNGA
       // publiceringen (utgången PAT → 401, ingen retry, en enda loggrad) fortsatte lampan lysa grönt
       // med korrekta värden medan GRAFEN var FRUSEN i dagar. Nu sägs det rakt ut.
@@ -183,7 +183,7 @@
       }
     } else if(age >= 90){                              // RÖD: ingen färsk data på 90s → localservern är av
       dot.className='dot'; dot.style.background='#ef4444';
-      f.textContent='Server offline, senaste ögonblicksbild: '+snap();
+      f.textContent='Ingen uppkoppling just nu, siffrorna är från '+snap();
     } else {                                           // GUL: Firebase tyst men GitHub-fallback har (nyligen) data
       dot.className='dot'; dot.style.background='#f0a020';
       f.textContent='GitHub-källa';
@@ -512,28 +512,15 @@
     document.title = d.name || 'Portfölj';
     // Belåningsgrad = belåning / bruttovärde (hävstångsnivå).
     var belPct = (d.gross_sek ? (d.belaning_sek/d.gross_sek*100).toFixed(2)+'%' : '—');
-    // TAKT PER MÅNAD: nuvarande kapital × portföljens FAKTISKA utveckling över den period vi har data
-    // (SAMMA %-serie som grafen visar), extrapolerat till en månad. Dvs "om nuvarande kapital legat inne
-    // hela perioden". Tas ur den längsta tillgängliga grafserien (helst 'all') → konsekvent med grafens
-    // utvecklings-%, inte NAV-dagsloggen (som kan ha annan startpunkt).
-    var _fullSeries = (function(ch){
-      if(!ch) return [];
-      var best=[]; ['all','y','ytd','1m','7d','today'].forEach(function(k){ if((ch[k]||[]).length>best.length) best=ch[k]; });
-      return best;
-    })(d.chart);
-    var _mon=null, _monSub='';
-    if(_fullSeries.length>=2 && d.equity_sek!=null){
-      var _devPct = _fullSeries[_fullSeries.length-1].p - _fullSeries[0].p;   // utveckling över perioden (%)
-      var _spanD  = (_fullSeries[_fullSeries.length-1].t - _fullSeries[0].t)/86400;
-      // GEOMETRISK (kompounderad) månadstakt ur HELA historiken → svarar på "med mitt nuvarande
-      // kapital, vad kan jag förvänta mig per månad enligt all historisk data": (1+total)^(30.44/dgr)−1.
-      // Kräv ≥1 dygn (ultrakort period skulle ge en absurd siffra). %-serien är värdebaserad/flödesjusterad.
-      if(_spanD >= 1){
-        var _base = Math.max(0.01, 1 + _devPct/100);
-        var _rate = Math.pow(_base, 30.44/_spanD) - 1;         // förväntad månadsavkastning (andel)
-        _mon = d.equity_sek * _rate;                            // på nuvarande eget kapital (kr)
-        _monSub = (_rate>=0?'+':'')+(_rate*100).toFixed(1)+'%/mån';
-      }
+    // TAKT PER MÅNAD = portföljens snitt per månad sedan start (ränta på ränta) gånger pengarna partnern har inne IDAG
+    // (användarens regel 2026-12-30). Alltid HELA tiden: förut valdes kurvan med flest punkter, alltså senaste veckan,
+    // och A fick +8 314 fast portföljen gått ner. Samma procent för alla, så S gamla vinst från tidigare räknas inte in.
+    var _ta=((shareIsPm()&&(d.chart_pm||window._shareChartPm)||d.chart||window._shareChart||{}).all)||[], _mon=null, _monSub='';
+    var _man=_ta.length>1 ? (_ta[_ta.length-1].t-_ta[0].t)/86400/30.44 : 0;
+    if(_man>=1 && typeof d.equity_sek==='number'){
+      var _rate=Math.pow(Math.max(0.01,(100+_ta[_ta.length-1].p)/(100+_ta[0].p)), 1/_man)-1;
+      _mon=d.equity_sek*_rate;
+      _monSub=(_rate>=0?'+':'')+(_rate*100).toFixed(1)+'%/mån i snitt sedan start';
     }
     var takt = (_mon==null) ? '<div class="card sm"><div class="k">Takt per månad</div><div class="v">—</div></div>'
       : '<div class="card sm"><div class="k">Takt per månad</div>'
@@ -561,6 +548,7 @@
     // 3-timmarsvarningen om en FRUSEN graf kunde aldrig fyra — exakt den bugg den infördes för.
     if(d.chart_pm) window._shareChartPm = d.chart_pm;   // PM-kurva (postmarket) → PM-toggeln växlar till denna
     if(d.chart_ts) window._shareChartTs = d.chart_ts;   // när grafen senast publicerades (se freshness)
+    window._shareInsatt = {sek:d.contributed, pnl:d.pnl_sek};
     window._shareMarks = d.marks || [];    // BARA den här partnerns insättnings-/uttagsmarkörer
     window._shareSpy = d.spy || {};        // SPY-överlägg (per period, normaliserad %)
     window._shareFx = d.fx || {};          // USD/SEK-överlägg (per period, normaliserad %) — cyan streckad
@@ -753,6 +741,9 @@
       var g=Object.assign({}, h);
       if(h.value_sek_pm!=null) g.value_sek = h.value_sek_pm;
       if(h.chg_sek_pm!=null)   g.chg_sek   = h.chg_sek_pm;
+      if(h.chg_pct_pm!=null)   g.chg_pct   = h.chg_pct_pm;
+      if(h.pnl_pct_pm!=null)   g.pnl_pct   = h.pnl_pct_pm;
+      if(h.type==='Stock' && h.pnl_sek!=null && h.value_sek_pm!=null && h.value_sek!=null) g.pnl_sek = h.pnl_sek + h.value_sek_pm - h.value_sek;
       return g;
     });
     if(Array.isArray(d0.other_partners)) d.other_partners = d0.other_partners.map(function(o){
@@ -777,6 +768,14 @@
       krv[i]=v>0?v:0;
     }
     return krv;
+  }
+  // Börjar vyn vid portföljens start är kronorna samma som i rutan "Utveckling på insatt kapital", exakt. Baklängesräkningen
+  // ur grafens markeringar gav A −143 000 i YTD mot rätta −132 000 (användarens fynd 2026-12-30). Gäller den vars insatta
+  // pengar syns i markeringarna; S hade vinst med sig från en tidigare portfölj, så där är rutan inte utvecklingen sedan start.
+  function shareKrSedanStart(t0){
+    var I=window._shareInsatt||{}, a=((window._shareChart||{}).all)||[], s=0;
+    (window._shareMarks||[]).forEach(function(m){ s+=(+m.amount_sek||0); });
+    return (a.length && t0<=a[0].t+3600 && I.sek>0 && typeof I.pnl==='number' && Math.abs(s-I.sek)<=0.05*I.sek) ? I.pnl : null;
   }
   // Svansen ur strömmen läggs på efter kurvans sista punkt, räknad från kapitalet vid SAMMA tidpunkt, så glappet
   // mellan två hela publiceringar syns som det var. 10m/1H rullar: gamla punkter faller bort och starten blir 0 %.
@@ -907,7 +906,7 @@
     // USD/SEK-överlägg (cyan streckad) — EXAKT samma ankring/fönster som SPY, källa = _shareFx.
     if(window._shareFxOn){
       var fxKey=(per==='1d')?'today':per;
-      var fsrc=(window._shareFx||{})[fxKey]||[];
+      var fsrc=shareSvans((window._shareFx||{})[fxKey]||[], per, (window._shareSvans||{}).fx, false, Math.floor(Date.now()/1000));
       if(fsrc.length>=2){
         var _fwNow=Math.floor(Date.now()/1000);
         var _fw0=pts[0].t;
@@ -1125,13 +1124,13 @@
       // IDAG/1D: kr = dags-% × partnerns EGET kapital → konsistent med %:en OCH korrekt partner-skalat.
       // Undviker value_log-kurvans kr-reconstruction som vid DYGNSSTART kan börja på ett uppvärmnings-/
       // glitch-lågt värde → falskt högt kr (sågs: A visade +16 330 kr fast dagsutvecklingen var ~+300 kr).
-      var _devKr=(+window._shareEquity)*_dpct/100;
+      var _devKr=(+window._shareEquity)*_dpct/(100+_dpct);      // procenten räknas på GÅRDAGENS kapital
       _dkrEl.textContent=' · '+plkr(_devKr)+' kr';
       _dkrEl.className='chdelta '+(_devKr>=0?'pos':'neg');
-    } else if(_dkrEl && krSeries && krSeries.length>=2){
+    } else if(_dkrEl && per!=='all' && krSeries && krSeries.length>=2){   // Allt: rutan har kronorna; baklängesräkningen gav A −143 000 mot rätta −131 999
       var _flowSum=0, _t0=pts[0].t, _t1=pts[pts.length-1].t, _mk=window._shareMarks||[];
       for(var _mi=0;_mi<_mk.length;_mi++){ var _mt=+_mk[_mi].ts; if(_mt>_t0 && _mt<=_t1) _flowSum+=(+_mk[_mi].amount_sek||0); }
-      var _devKr=(krSeries[krSeries.length-1]-krSeries[0])-_flowSum;
+      var _devKr=shareKrSedanStart(pts[0].t) || ((krSeries[krSeries.length-1]-krSeries[0])-_flowSum);
       _dkrEl.textContent=' · '+plkr(_devKr)+' kr';
       _dkrEl.className='chdelta '+(_devKr>=0?'pos':'neg');
     } else if(_dkrEl){ _dkrEl.textContent=''; }
@@ -1187,6 +1186,21 @@
   // synas först efter 30 min–timmar). Faller tillbaka på den relativa Pages-sökvägen om repot är privat
   // (raw kräver då auth → 404). Cachar vilken bas som funkar så bara FÖRSTA laddningen prövar.
   var _dataBase = null;   // null = ej bestämd; '' = relativ Pages-fallback; annars raw-bas (…/<branch>/)
+  // STÄMPELN FÖLJER NÄR SERVERN SKREV, inte när sidan läste: den som öppnade sidan med servern avstängd fick grön lampa
+  // på gamla siffror. Under två minuter räknas som nu, så att en telefon med fel klocka inte stör.
+  function fbStampla(v){
+    var nu=Date.now()/1000, ts=+(v&&v.ts)||nu;
+    window._lastFbTs = (nu-ts>120) ? ts : nu;
+    window._shareEpoch = Math.max(window._shareEpoch||0, ts);
+    return ts;
+  }
+  // Den hela publiceringen kan vara 20 minuter gammal. Kom strömmen senare vinner dess siffror, och bara grafen tas härifrån.
+  function shareSenaste(d){
+    var L=window._liveD; if(!L || !d || (d.updated_epoch||0) >= (window._liveTs||0)) return d;
+    var u=Object.assign({}, d);
+    Object.keys(L).forEach(function(k){ if(L[k]!=null && ['chart','chart_pm','chart_ts','spy','fx','log','svans'].indexOf(k)<0) u[k]=L[k]; });
+    return u;
+  }
   function load(){
     if(!T){ msg('Ogiltig länk (saknar id).'); return; }
     var f = 'd/'+encodeURIComponent(T)+'.json?_='+Date.now();
@@ -1209,8 +1223,8 @@
         .then(function(d){
           // GitHub är FALLBACK: skriv inte över live-datan när Firebase nyligen levererat (annars skulle
           // 120s-pollen ersätta strömmen med äldre GitHub-data + flippa freshness). Rendera bara om FB är tyst.
-          if(_fbdb && window._lastFbTs && (Date.now()/1000 - window._lastFbTs) < 15) return;
-          render(d);
+          if(_fbdb && window._lastFbTs && (Date.now()/1000 - window._lastFbTs) < 75) return;
+          render(shareSenaste(d));
         })
         .catch(function(){ tryNext(); });
     })();
@@ -1227,7 +1241,7 @@
       // GAMLA renderingen i evighet, utan felmeddelande — samma felklass som lampan redan haft en
       // gång, fast en nivå ned. Nu vittnar stämpeln om att datan gick att LÄSA, inte att den kom.
       Promise.resolve().then(function(){ return K ? decryptBlob(txt) : JSON.parse(txt); })
-        .then(function(d){ window._lastFbTs = Date.now()/1000; return render(d); })
+        .then(function(d){ fbStampla(v); return render(shareSenaste(d)); })
         .catch(function(e){ try{ console.warn('delning: kunde inte avkoda payload', e); }catch(_e){} });
     }); } catch(e){}
     // VÄRDE-STRÖM (~2s): bara värde + dagsutveckling, ingen graf → behåll senaste grafen + full-rendera.
@@ -1238,9 +1252,9 @@
       // Se kommentaren i share-lyssnaren ovan: stämpeln sätts EFTER lyckad avkodning.
       Promise.resolve().then(function(){ return K ? decryptBlob(txt) : JSON.parse(txt); })
         .then(function(d){
-          window._lastFbTs = Date.now()/1000;
+          window._liveTs = fbStampla(v); window._liveD = d;
           if(d && d.svans) window._shareSvans = d.svans;       // de senaste minuterna av kurvan (var 10:e sekund)
-          if(window._shareLast){ if(window._shareLast.chart && !d.chart) d.chart = window._shareLast.chart; if(window._shareLast.spy && !d.spy) d.spy = window._shareLast.spy; if(window._shareLast.fx && !d.fx) d.fx = window._shareLast.fx; }
+          if(window._shareLast){ if(window._shareLast.chart && !d.chart) d.chart = window._shareLast.chart; if(window._shareLast.spy && !d.spy) d.spy = window._shareLast.spy; if(window._shareLast.fx && !d.fx) d.fx = window._shareLast.fx; if(window._shareLast.log && !d.log) d.log = window._shareLast.log; }
           // 1s-LIVE-SERIE: spara värdet (kr) → 10m/1h-grafen kan rita en 1s-svans (mer datapunkter än value_logs 10s).
           if(d && d.equity_sek!=null){ var _ls=(window._shareLiveSeries||(window._shareLiveSeries=[])); var _nt=Math.floor(Date.now()/1000);
             if(!_ls.length || _nt> _ls[_ls.length-1].t){ _ls.push({t:_nt, eq:+d.equity_sek, eqPm:(d.equity_sek_pm!=null?+d.equity_sek_pm:+d.equity_sek)}); if(_ls.length>900) _ls.splice(0,_ls.length-900);
